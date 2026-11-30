@@ -44,7 +44,7 @@ open operation by its idempotency key. It has no model and it does not POST a re
 
 | Area | In the code now |
 |---|---|
-| API | `GET /health`, `POST /auth/token`, `GET /me`, `GET /orders`, `GET /orders/{order_id}`, `POST /tickets`, `GET /tickets`, `GET /tickets/{ticket_id}`, `POST /runs`, `GET /proposals`, `GET /proposals/{proposal_id}`, `POST /proposals/{proposal_id}/decision` |
+| API | `GET /health`, `POST /auth/token`, `GET /me`, `GET /orders`, `GET /orders/{order_id}`, `POST /tickets`, `GET /tickets`, `GET /tickets/{ticket_id}`, `POST /tickets/{ticket_id}/photographs`, `GET /tickets/{ticket_id}/photographs/{photograph_id}`, `POST /runs`, `GET /proposals`, `GET /proposals/{proposal_id}`, `POST /proposals/{proposal_id}/decision`, `GET /escalations`, `GET /escalations/{ticket_id}`, `POST /escalations/{ticket_id}/replies`, `POST /escalations/{ticket_id}/resolve`, `GET /replacement-reviews`, `GET /replacement-reviews/{report_id}`, `GET /replacement-reviews/{report_id}/photographs/{photograph_id}`, `POST /replacement-reviews/{report_id}/decision` |
 | Ticket | `order_id` and category are required. Category is `order_status`, `refund_request`, or `damaged_item`. |
 | MCP | Orders `get_order`, `get_return`, `get_refund_status` on `127.0.0.1:8101`. Policy `search_policy` on `8102`. Actions `create_refund_proposal` on `8103`. |
 | Policy | Effective-dated documents, citations, and metadata-only permission. `search_policy` returns `matched` and citations. |
@@ -52,13 +52,13 @@ open operation by its idempotency key. It has no model and it does not POST a re
 | Approval | Reviewer or admin, id from the staff row behind the token. Body is `approve` or `reject`. Expires after 24 hours. |
 | Payment | Reserve with `SELECT … FOR UPDATE`, commit, look up `refund-{proposal_id}`, then POST. Timeout stores `unknown` and keeps the reserved paise. |
 | Runs | `POST /runs` creates one `running` row for the caller's ticket, commits, then enqueues Celery task `workflows.run`. `thread_id` is the string form of the run id. A second call returns the active run and enqueues that same id again. |
-| Messages | A refund sentence comes from the refund row. Ineligible, order-status, rejected, and escalated sentences are the code text stored in `tickets.resolution_message` (Alembic `0005`). The customer summary is not that sentence. |
+| Messages | A refund sentence comes from the refund row. Ineligible, order-status, rejected, and escalated sentences are the code text stored in `tickets.resolution_message` (Alembic `0005`). A specialist reply or closing note is a separate row in `escalation_messages` (Alembic `0006`). A damage report is a `replacement_reports` row (Alembic `0007`) and is not a refund. An accepted photograph is a `replacement_photographs` row (Alembic `0008`). The customer summary is not that sentence. |
 | Workflow | `app/workflows/support_graph.py`. Graph tests use `InMemorySaver`. The worker uses `PostgresSaver`. |
 | Worker | `app/worker.py`. The task calls `execute_workflow` with the run id only. It sends `Command(resume=...)` only after an `approvals` row is committed, and the graph ignores that value. |
-| UI | Essential React app in `frontend/`: customer home, orders, cases, new case, case detail; reviewer overview, queue, and proposal detail. It cannot call `execute_approved_refund`. Escalated tickets are not a staff inbox. |
+| UI | Essential React app in `frontend/`: customer home, orders, cases, new case, case detail; reviewer overview, queue, proposal detail, escalations, and replacement reviews. It cannot call `execute_approved_refund`. An escalated case can receive a specialist reply. That reply cannot approve a refund. A damage report with an open photograph window shows the server deadline and an upload control. A photographed report past that window can be approved, asked for more information, or rejected. Approval records a request. The customer is told the item was sent only after the warehouse confirms a dispatch. |
 
-Database `support` is Alembic `0002` and does not have migration
-`0004`. Pytest applies `0004` to `support_test`: partial unique index
+Database `support` is Alembic `0006`. `support_ui` is Alembic `0010` for the
+damage demo. `support_eval` stays on `0005`. Pytest applies `0004` to `support_test`: partial unique index
 `uq_one_active_run_per_ticket` on `workflow_runs (ticket_id)` where status is `running`
 or `awaiting_approval`. A successful provider POST is accepted only when the body repeats
 the reserved amount and order. A mismatch becomes `unknown` and keeps the reservation.
@@ -70,7 +70,7 @@ One graph per ticket. There is no second agent.
 The stored ticket category selects the branch:
 
 - `order_status` reads the order, return, and refund status and stops. It does not propose a refund.
-- `damaged_item` escalates. No damaged-item rule exists yet.
+- `damaged_item` records a replacement report from the ticket's stored time. A report at or before `delivered_at + 7 days` can receive a JPEG, PNG, or WebP until 24 hours after `reported_at`. A report with no valid photograph by that time is `expired` and the ticket is resolved. It is not escalated and it creates no refund. A report with a photograph after that 24 hours becomes `ready_for_review`. A reviewer may request a replacement, ask for more information, or reject it. A requested replacement is not a refund. After approval, `fulfillment.advance` may ask the warehouse to send it. The customer is told it was sent only after a confirmed dispatch. A later report is ineligible and creates no refund.
 - `refund_request` calls `create_refund_proposal` for that ticket. The function recomputes eligibility and the amount.
 
 ```mermaid
@@ -78,7 +78,7 @@ flowchart TD
   loadNode[Load ticket row] --> category{Stored category}
   category -->|order_status| readNode[Read order, return, refund status]
   readNode --> statusMsg[Verified status sentence]
-  category -->|damaged_item| escalateNode[Escalate]
+  category -->|damaged_item| damageNode[Record damage report]
   category -->|refund_request| proposeNode[create_refund_proposal]
   proposeNode --> result{Proposal result}
   result -->|pending proposal| pauseNode[interrupt after the row is committed]
@@ -108,7 +108,7 @@ The stored customer message still has to contain the code sentence.
 A second call returns the run that is already `running` or `awaiting_approval` and
 enqueues that id again.
 Migration `0004` is the partial unique index behind that guarantee. Pytest applies it
-only to `support_test`. `support` stays on `0002` until a separate approval.
+only to `support_test`. `support` is on Alembic `0006`. `support_ui` is on `0010`.
 
 The staff route remains the only approval write. After that commit it enqueues the same
 `workflows.run` task. The payload is the run id. A duplicate decision stays a 409 and,
@@ -131,8 +131,14 @@ text. It is not hashed, not an eligibility input, and not sent to the decision o
 path. A customer token receives 403. An unknown proposal id is 404. The decision body
 remains `approve` or `reject`.
 
-Migration `0005` adds the nullable column. Pytest applies it to `support_test`. `support`
-stays on Alembic `0002` until a separate approval.
+A reviewer reply is allowed only while the ticket status is `escalated`. The staff id comes from the token. The body is the message and an idempotency key. It cannot name a customer, a reviewer, or an amount. The same key returns the stored message. Resolving the case sets the ticket to `resolved` and replaces the headline with "This review did not approve a refund or a replacement." The reviewer's closing note is another `escalation_messages` row. Neither write creates a proposal or a refund. The customer ticket payload includes those messages and does not include the staff id. The customer summary shown on the escalation page is untrusted description, not evidence.
+
+A photographed damage report is not an escalation. `GET /replacement-reviews` lists reports in `ready_for_review` or `more_evidence`. The staff id on a decision comes from the token. The body is `more_evidence`, `approved`, or `rejected`, plus a note and an idempotency key. It cannot name a customer, an amount, or a shipment. Approval inserts one `replacement_requests` row with status `requested` (Alembic `0009`). Reject resolves the ticket and creates no request. More information leaves the report decidable and does not reopen photograph uploads. The customer summary on that page is untrusted description.
+
+After that approval commits, the API enqueues `fulfillment.advance` on the `fulfillment` queue with the request id. The worker writes one `replacement_fulfillments` row (Alembic `0010`) and only then calls the mock warehouse on port 9002. The idempotency key is `replacement-{request_id}` and is reused. A lookup runs before any post. `unknown` is not posted again. `fulfillment.discover` only publishes unfinished request ids. There is no customer route that starts fulfillment, and `execute_approved_refund` is not called.
+
+Migration `0005` adds the nullable column. Pytest applies `0005`, `0006`, `0007`, `0008`, `0009`, and `0010` to `support_test`. `support`
+stays on Alembic `0006`. `support_ui` is on `0010`. `support_eval` stays on `0005`.
 
 ### Checkpoints
 
@@ -212,12 +218,21 @@ after the refund is `succeeded`.
 no approval. A lookup timeout leaves the row as it is and the task asks to run again
 in 30 seconds, up to 8 times. A confirmed 404 releases only an `unknown` row whose
 `updated_at` is at least 2 minutes old, and that release stores `failed`. A younger
-`unknown` row stays reserved and is queued again. `reserved`, `submitted`, and
-`processing` keep their reservation when the provider has no record. Execution still
+`unknown` row stays reserved and is queued again. Reconciliation does not POST.
+`reserved`, `submitted`, and `processing` keep their reservation when that lookup
+finds no record. `payments.discover` also publishes `payments.resume_reserved` for
+each `reserved` proposal. That task calls `execute_approved_refund`, which sends one
+payment only when the provider confirms there is no record and the stored approval
+still matches. An `unknown` refund is not sent again. Execution still
 does not release `unknown` on a 404. `retry_failed_ticket_updates` resolves a ticket
 only when `ticket_update_failed` is newer than any `ticket_update_retried` audit for
 that proposal. It does not call the provider. A ticket reopened after that retry stays
-open. Every worker pass runs that retry and the open-refund scan.
+open. Every payment-worker pass runs that retry and the open-refund scan.
+Warehouse discovery and `fulfillment.advance` use the queue `fulfillment`.
+`FULFILLMENT_QUEUE` selects another name. Payment reconciliation and
+`payments.resume_reserved` stay on `celery`, or on `RECONCILE_QUEUE`. A worker
+listens to one of those queues. A solo process that listens to both still runs
+one task at a time, so a slow warehouse would delay payment recovery.
 
 A provider POST whose amount or order differs from the reservation, or omits either
 value, is `ProviderUnavailable`. That stores `unknown` and keeps the reserved paise.
@@ -231,7 +246,7 @@ Lookup already refuses a mismatched provider record.
 | Ticket → graph | Category and `order_id` come from the ticket row. The summary cannot switch the order or the branch. |
 | Graph → services | In-process calls. The customer id is the ticket's customer. |
 | MCP clients → MCP | Short-lived customer token, audience `support-mcp`. Tool schemas have no `customer_id`. Another customer's row is a not-found. |
-| Graph → money | No tool path. `execute_approved_refund` runs only in the pay node, after the approval row is read. |
+| Graph → money | No tool path. `execute_approved_refund` runs in the pay node and in `payments.resume_reserved`. Both read the stored approval. Neither is an HTTP route. |
 | Resume value → approval | Ignored. The `approvals` row is the decision. |
 | Policy search → permission | Citations are untrusted text. Permission is metadata on documents effective today. |
 | Checkpoint → ledger | Checkpoints remember the thread. Money lives in the application tables. |

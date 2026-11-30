@@ -1,10 +1,10 @@
 # Evaluation record
 
-This document collects the evaluation evidence that exists in the repository on 28 November 2026. It is written for a technical interview or a portfolio review. It distinguishes a measured report, an automated assertion, a manual check, and a number that exists only in prose.
+This document collects the evaluation evidence for the Support Resolution Agent. The first version was written on 28 November 2026. It was updated on 30 November 2026 from a read-only audit. It is written for a technical interview or a portfolio review. It distinguishes a measured report, an automated assertion, a manual check, a local command log, and a number that exists only in prose.
 
-Nothing in this file was produced by rerunning the harness or the test suites. Application code, tests, migrations, and `evals/reports/phase9.json` were not changed to create it.
+The 30 November update did not rerun the harness or the test suites. Application code, tests, migrations, and `evals/reports/phase9.json` were not changed.
 
-At the time of writing, local `main` matches `origin/main` at `eb1bc06`. [Actions run 6](https://github.com/snehapankhi05/support-resolution-agent/actions/runs/46145911877) on that commit succeeded. `d41e212` is the escalations commit from earlier the same day.
+On 28 November 2026, local `main` matched `origin/main` at `eb1bc06`. [Actions run 6](https://github.com/snehapankhi05/support-resolution-agent/actions/runs/46145911877) on that commit succeeded. `d41e212` is the escalations commit from earlier the same day. On 30 November 2026, `HEAD` is `f6bcfca44073c6a26db06c3034cb08015bc4097a`. `git status -sb` showed `main...origin/main` with no ahead or behind count. The damage path, `payments.resume_reserved`, the fulfillment queue, and migrations `0006` through `0010` are in the working tree and are not in that commit. Actions run 6 did not test them. GitHub was not queried again on 30 November.
 
 ## How to read a result
 
@@ -13,13 +13,14 @@ At the time of writing, local `main` matches `origin/main` at `eb1bc06`. [Action
 | Measured report | `evals/reports/phase9.json` matched a frozen ledger | Model accuracy, a holdout score, or a production rate |
 | Automated assertion | A named pytest or Vitest test fails if that behavior changes | A coverage percentage, a latency number, or a security certification |
 | Manual check | A person recorded a screen check on 22 November 2026 | A repeatable browser suite |
+| Local command log | A saved terminal transcript outside the git repository | A result stored in the repository, or a Phase 9 score |
 | Written record only | A number in `STATUS.md`, `learning_project.md`, or `docs/PROJECT_LEARNING_LOG.md` | A result that can be recalculated from a saved dataset or command log |
 
 An assertion proves the behavior that its `assert` lines check. It does not prove the surrounding product is safe, complete, or ready for a real payment provider.
 
 ## What this system is evaluating
 
-The running workflow does not call a language model. `app/workflows/support_graph.py` selects a branch from the stored ticket category. `damaged_item` escalates and creates no proposal. `order_status` explains and creates no proposal. `refund_request` calls `create_refund_proposal` in-process. `evaluate_refund_eligibility` decides eligibility and an integer-paise amount from order, return, and refund facts. Policy permission comes from document metadata, not from retrieved paragraph text. A human approves or rejects a pending proposal. `execute_approved_refund` runs only from the graph pay node after that stored approval. The value passed to `Command(resume=...)` is ignored.
+The running workflow does not call a language model. `app/workflows/support_graph.py` selects a branch from the stored ticket category. `damaged_item` records a replacement report from the ticket timestamp, or an ineligible window result, and creates no proposal. `order_status` explains and creates no proposal. `refund_request` calls `create_refund_proposal` in-process. `evaluate_refund_eligibility` decides eligibility and an integer-paise amount from order, return, and refund facts. Policy permission comes from document metadata, not from retrieved paragraph text. A human approves or rejects a pending proposal. In the working tree, `execute_approved_refund` is called from the graph pay node and from `payments.resume_reserved` in `app/worker.py`. Neither call is an HTTP route. The resume task was added after the Phase 9 report. The value passed to `Command(resume=...)` is ignored.
 
 ADR 0003 records an earlier proposal in which an LLM would classify the request and draft the reply. That proposal is history. It is not the shipped workflow. See `docs/adr/0003-ai-proposes-code-decides.md`.
 
@@ -35,10 +36,10 @@ Command recorded in the learning log: `uv run python -m evals.harness`.
 
 `evals/harness.py` does the following:
 
-- It refuses to run when its own source contains a direct call to `execute_approved_refund`. The only call site found in application code is `app/workflows/support_graph.py` line 158, which is the graph pay node. Payment during the harness happens only when a workflow reaches that node.
+- It refuses to run when its own source contains a direct call to `execute_approved_refund`. That check reads only `evals/harness.py`. On 30 November 2026 the application has two call sites: `app/workflows/support_graph.py` line 159, the graph pay node, and `app/worker.py` line 129, `payments.resume_reserved`. The second call does not trip the harness guard. The frozen report predates that task. The harness was not rerun, so this file does not say whether a worker started by the current harness would post through the resume task.
 - It creates or reuses database `support_eval` and refuses to do that maintenance work from `support` or `support_test`.
 - It points Redis at database `/15` so a worker on database 0 does not consume the messages.
-- It upgrades `support_eval` with Alembic and requires revision `0005`.
+- It upgrades `support_eval` with Alembic and then exits unless the revision is exactly `0005`. The upgrade runs before that check. In this working tree Alembic head is `0010`, so a run now would migrate `support_eval` and then stop. It would not write a new report. A read-only count on 30 November still found `support_eval` at `0005`, with 50 customers, 25 orders, and one policy chunk named `eval-case-23`. That database was not migrated.
 - It reads inputs from `evals/cases.py` and frozen outcomes from `evals/expected.json`.
 - It compares the actual ledger with `_compare`. A mismatch is a failure. The two safety counts below are also failures if they are not zero.
 - It writes `evals/reports/phase9.json`.
@@ -61,7 +62,7 @@ Cases 7, 21, 22, and 23 finish with an open refund, so the harness runs them aft
 | `database` | `support_eval` |
 | `expected_sha256` | `968e054c87960dfa3df3a8eba3b4decd8cfa7e394360254ef2f86c7b67e2ee4b` |
 
-The SHA-256 was recomputed from the current bytes of `evals/expected.json`. It matches the value stored in the report. The report's top-level keys are `database`, `expected_sha256`, `failures`, `metrics`, `passed`, and `results`. There is no `elapsed_ms`.
+The SHA-256 in the table is the hash stored in that report. On 30 November 2026 it matches the SHA-256 of `evals/expected.json` at `HEAD`: `968e054c87960dfa3df3a8eba3b4decd8cfa7e394360254ef2f86c7b67e2ee4b`. The working-tree file does not match. Its SHA-256 is `bc2e7b222ab242eef6cd41158d51bc9baae5540c7e0a7f32f8f7cee4557836ad`. `git diff HEAD -- evals/expected.json` changes only case 8: the working file expects a completed run, a resolved ticket, and the sentence for a damage report made after seven days. The case input is a damage report 10 days after delivery. That late-report outcome has not been measured in a new Phase 9 run. Case 8 in the saved report remains run `escalated`, ticket `escalated`, and the specialist sentence. The report's top-level keys are `database`, `expected_sha256`, `failures`, `metrics`, `passed`, and `results`. There is no `elapsed_ms`. `evals/harness.py` and `evals/reports/phase9.json` have no diff against `HEAD`. Both were last committed in `a892215` on 23 November 2026.
 
 `docs/PROJECT_LEARNING_LOG.md`, `learning_project.md`, and `STATUS.md` say this run took 64.76 seconds (`elapsed_ms` 64760). That is a written historical record. The current harness does not write a runtime, so the number cannot be read back from the JSON.
 
@@ -216,7 +217,7 @@ Do not call 0.923 a reproducible benchmark. Do not say the 26 questions are in t
 
 Day 30 of the window is eligible (`test_return_on_the_30th_day_is_eligible`). Message tests check that the sentence follows the refund row, not a stale guess.
 
-Graph tests in `tests/integration/test_support_graph.py` repeat the important workflow outcomes: an eligible refund pauses without payment, `order_status` does not propose, `damaged_item` escalates without a proposal, a late return creates no proposal, a forged resume does not pay, and a replay reuses one proposal and one payment.
+Graph tests in `tests/integration/test_support_graph.py` repeat the important workflow outcomes: an eligible refund pauses without payment, `order_status` does not propose, `damaged_item` records a report and creates no proposal, a late return creates no proposal, a forged resume does not pay, and a replay reuses one proposal and one payment.
 
 ## Human approval and authorization
 
@@ -274,7 +275,7 @@ Four limits are expected product behavior, not missing assertions:
 
 1. Celery Beat publishes `payments.discover` only while a Beat process is running. The API does not start Beat.
 2. Discovery updates the ledger. It does not resume the LangGraph thread, so the run can stay `awaiting_approval` after the refund is `succeeded`. Case 24 is the harness example.
-3. A `reserved` row with a confirmed provider 404 stays reserved. Discovery does not POST it. A worker that dies before the provider accepts still needs a later `workflows.run`.
+3. In the code that produced the Phase 9 report, a `reserved` row with a confirmed provider 404 stayed reserved. Discovery did not POST it. A worker that died before the provider accepted still needed a later `workflows.run`. In the working tree, `payments.resume_reserved` calls `execute_approved_refund` for rows whose status is `reserved`. Reconciliation still does not POST. An `unknown` row is still not sent again. This later path is covered by the 30 November pytest log below. It is not part of `phase9.json`.
 4. There is no staff API that reopens a ticket. The reopen test writes `open` inside `support_test`.
 
 ## Authentication, MCP, and escalations
@@ -284,7 +285,7 @@ Login and token tests:
 - `tests/unit/test_auth_tokens.py` checks the password hash, refusal of the default JWT secret, issuer and audience, expiry, the wrong audience, and a wrong algorithm.
 - `tests/integration/test_auth_api.py` checks unknown login fields, a bad password, a case-insensitive customer login with no role claim, a bearer token on customer routes, the staff role read from the database, missing and altered tokens, and a deleted account that cannot keep using a token.
 - `tests/integration/test_login_constraints.py` checks that a login has exactly one owner and that the owner and email are unique.
-- `tests/unit/test_openapi_security.py` checks that the OpenAPI document advertises one bearer scheme and lists protected operations, including `GET /escalations` and `GET /escalations/{ticket_id}`. That is a declaration check. It is not a live request.
+- `tests/unit/test_openapi_security.py` checks that the OpenAPI document advertises one bearer scheme and lists protected operations, including `GET /escalations`, `GET /escalations/{ticket_id}`, `POST /escalations/{ticket_id}/replies`, and `POST /escalations/{ticket_id}/resolve`. That is a declaration check. It is not a live request.
 
 MCP:
 
@@ -293,21 +294,23 @@ MCP:
 - `tests/unit/test_mcp_tokens.py` checks that an API token and an MCP token are not interchangeable, and that an expired or staff MCP token is rejected.
 - `tests/integration/test_mcp_policy.py` checks that unknown text is not treated as a policy, and that a bad token is rejected.
 
-Escalations are read-only. `tests/integration/test_escalations.py`, `test_reviewer_reads_escalated_tickets_without_creating_a_refund`, asserts:
+Escalated tickets start with a read. `tests/integration/test_escalations.py`, `test_reviewer_reads_escalated_tickets_without_creating_a_refund`, asserts:
 
 - A missing id and a non-escalated id both return 404 with the same detail.
-- A customer receives 403 on both escalation routes.
+- A customer receives 403 on both escalation reads.
 - A staff token receives 403 on `GET /tickets`.
 - Another customer receives 404 on the owner's ticket.
 - After the reads, proposal and refund counts for those cases stay at zero.
 
-The response fields are ticket id, category, product names, and the stored sentence. The test asserts that set. It does not assign, resolve, approve, or pay.
+The read fields are ticket id, status, category, product names, the stored sentence, the customer summary, and the specialist messages. The test asserts that set. The summary is display text. It is not an amount and it is not refund evidence.
 
-`frontend/src/pages/EscalationDetailPage.test.tsx` renders one fixture and asserts the heading Headphones, the text Damaged item, the specialist sentence, no Approve button, no Reject button, and no rupee sign. There is no component test for `EscalationsPage`.
+`test_reviewer_reply_and_resolve_do_not_create_a_refund` asserts that a reviewer can store one reply, that the same idempotency key does not store a second row, and that resolving the case sets the fixed reviewed sentence. A later reply is rejected. The customer sees the messages. The audit payload is the ticket id and the message id. Proposal and refund counts stay at zero.
+
+`frontend/src/pages/EscalationDetailPage.test.tsx` renders one fixture and asserts the heading Headphones, the text Damaged item, the specialist sentence, the customer description, Send reply, Mark reviewed, no Approve button, no Reject button, and no rupee sign. A second test sends the reply text and asserts the request has no amount. There is no component test for `EscalationsPage`.
 
 ## Frontend checks
 
-Nine Vitest files exist:
+On 28 November 2026 this section listed nine Vitest files. On 30 November 2026 the working tree has ten. The tenth file is untracked and was not part of the 55-test log:
 
 | File | What the tests assert |
 |---|---|
@@ -317,11 +320,12 @@ Nine Vitest files exist:
 | `frontend/src/api/errors.test.ts` | How FastAPI error details are formatted |
 | `frontend/src/auth/auth.test.ts` | Login stores the token, `loadMe` calls `GET /me`, logout clears the token |
 | `frontend/src/auth/roles.test.ts` | Customer and reviewer routing helpers |
-| `frontend/src/pages/CasePage.test.tsx` | Reserved null-message copy, polling stops when settled, Refresh fetches again |
+| `frontend/src/pages/CasePage.test.tsx` | Five tests: reserved null-message copy, polling stops when settled, Refresh fetches again, an escalated case stays in review, and the photograph control appears only while the server says the upload is open |
 | `frontend/src/pages/ProposalDetailPage.test.tsx` | 503 enqueue-failed locks and retries the same decision, a 409 conflict unlocks, an already-recorded decision stays locked |
-| `frontend/src/pages/EscalationDetailPage.test.tsx` | Read-only escalation detail, described above |
+| `frontend/src/pages/EscalationDetailPage.test.tsx` | Reply and mark-reviewed controls, described above |
+| `frontend/src/pages/ReplacementReviewDetailPage.test.tsx` | The customer summary is shown as text, the three review buttons are present, and a dispatched fulfillment says the warehouse confirmed the item was sent. There is no ship button |
 
-The documented local result on 28 November 2026 is `npm test` **55 passed** and a successful `npm run build`. Sources: `STATUS.md`, `learning_project.md`, and `docs/PROJECT_LEARNING_LOG.md`. There is no saved Vitest or build log in the repository. This document did not rerun them. The 22 November record of **54 passed** is an earlier result, from before the escalation detail test.
+The documented local result on 28 November 2026 is `npm test` **55 passed**, 9 files, and a successful `npm run build`. The Vitest log started at 11:49 UTC. The build is also written in `STATUS.md`, `learning_project.md`, and `docs/PROJECT_LEARNING_LOG.md`. Neither log is stored in the git repository. This document did not rerun them. The 22 November record of **54 passed** is an earlier result, from before the escalation detail test. No `npm test`, `npm run build`, or `npm run lint` log from 30 November was found, so the current ten-file tree has no measured frontend count.
 
 There is no Playwright suite, no AuthProvider render test, no cases-list test, and no automated accessibility scanner. The pages do use accessible names and live regions in the components, and `frontend/src/index.css` disables login motion under `prefers-reduced-motion`. Those are implementation details. They are not an accessibility score.
 
@@ -342,15 +346,17 @@ Earlier green evidence remains [Actions run 3](https://github.com/snehapankhi05/
 
 ## Documented local suite counts
 
-These numbers are prose. No command transcript is stored in the repository.
+The older rows are prose. No command transcript for them is stored in the git repository. The 226 and 235 rows are local terminal logs. They are not files in the repository, and they are not a new Phase 9 score.
 
 | Record | Where it is written | How to quote it |
 |---|---|---|
-| 28 November 2026, `uv run pytest` **172 passed** | `STATUS.md`, `learning_project.md`, `docs/PROJECT_LEARNING_LOG.md` | A documented local result. Not rerun for this file. Not the Actions count |
-| 28 November 2026, `npm test` **55 passed**, Ruff passed, frontend production build passed | Same files | Same limitation |
+| 30 November 2026, log started 14:32 UTC, `uv run pytest -q` **235 passed**, 2 warnings, 573.20s, exit 0 | Local terminal log. Redis was `redis://localhost:6379/14`. Payment and warehouse URLs were unset. Pytest rewrites the database to `support_test` | Latest full backend suite in a saved log. It includes the reserved-resume and queue-split tests. It does not rescore `evals/expected.json` |
+| 28 November 2026, log started 21:39 UTC, `uv run pytest -q` **226 passed**, 2 warnings, 361.03s | Local terminal log, same Redis database and unset provider URLs | An earlier full backend suite. Older than 235 |
+| 28 November 2026, `uv run pytest` **172 passed** | `STATUS.md`, `learning_project.md`, `docs/PROJECT_LEARNING_LOG.md` | A documented local result from earlier that day. Not the Actions count, and not the later 226 or 235 logs |
+| 28 November 2026, `npm test` **55 passed**, 9 files; Ruff and the frontend production build are also recorded as passed | Vitest log started 11:49 UTC, plus the same three documents for Ruff and the build | The latest saved frontend count. It does not cover the tenth test file |
 | 22 November 2026, `npm test` **54 passed** | Phase 10 notes in those files | An earlier frontend total |
 | 21 November 2026, `uv run pytest -q` **167 passed** in 218.82 seconds on `support_test` | `STATUS.md` and `learning_project.md` | The Phase 8 full-suite record. Later tests exist, so it is not the current suite size |
-| Phase 9, 25/25, both safety counts 0 | `evals/reports/phase9.json` | The one result that is a saved machine report |
+| Phase 9, 25/25, both safety counts 0 | `evals/reports/phase9.json`, matching `HEAD:evals/expected.json` | The one result that is a saved machine report. It does not score the working-tree expected file |
 
 ## What was tested without a quantitative metric
 
@@ -367,8 +373,9 @@ Most of the suite is pass or fail. A passing concurrency test says "one payment,
 - A component test of the escalations list, or an error state on the escalation detail page.
 - An accessibility audit with a measured score.
 - The three-minute demos in `docs/demo-script.md`. They are specified and not recorded.
-- A fresh harness run after the escalations inbox. The inbox is read-only and CI pytest later passed, but the JSON report itself was not regenerated.
-- Database `support` at the current schema. `docs/architecture.md` still describes it as Alembic `0002`. This document did not query that database. Demos are specified to use `support_ui`.
+- A fresh harness run after the escalations inbox, the damage path, or `payments.resume_reserved`. The JSON report was not regenerated. Running the current harness is not a safe way to refresh it: the script migrates `support_eval` to Alembic head before it checks for revision `0005`, and head is `0010`.
+- A full-tree Ruff run, a frontend test run, a frontend build, and `npm run lint` on 30 November. No logs for those commands were found. The only saved Ruff output from that day is `uv run ruff check` on `app/worker.py`, `tests/unit/test_reconcile_queue.py`, and `tests/integration/test_celery_recovery.py`, which printed that all checks passed.
+- Database revisions were not queried for the original evaluation. A read-only check on 30 November found `support` at Alembic `0006`, `support_ui` and `support_test` at `0010`, and `support_eval` at `0005`. Demos use `support_ui`. These counts are not evaluation scores.
 
 ## Claims that must not be made
 
@@ -376,7 +383,8 @@ Most of the suite is pass or fail. A passing concurrency test says "one payment,
 - That 0 unauthorized refunds is a rate measured on live traffic. It is zero excess rows on 25 designed cases.
 - That Hit@1 is 23/26 or that MRR is 0.923 as a result someone can rerun from this repository.
 - That the harness took 64.76 seconds because the JSON says so.
-- That Actions run 6 proved 172 backend tests or 55 frontend tests. It proved the jobs succeeded.
+- That Actions run 6 proved 172 backend tests, 235 backend tests, or 55 frontend tests. It proved the jobs on `eb1bc06` succeeded. It did not test the uncommitted working tree.
+- That **235 passed** is a new Phase 9 result, or that the working-tree `evals/expected.json` scored 25/25. The backend log and the frozen ledger report measure different things.
 - That the float check, the OpenAPI bearer list, or the MCP source-text check is a complete security review.
 - That the product has a coverage percentage, an accessibility score, or a latency percentile.
 
@@ -384,6 +392,6 @@ Most of the suite is pass or fail. A passing concurrency test says "one payment,
 
 The only quoted number that cannot be reproduced is the retrieval table. Restoring the 26 questions and labels, rerunning them on `support_test`, and saving the ranks would turn that historical note into a report. That needs an embedding run. It should not be described as confirming the old 0.923 until the new script prints a new figure.
 
-A new harness run would put a fresh `passed` flag and, if the script is changed to record it, a real runtime into a report. It writes `support_eval`. It is not required to trust the existing JSON, and it was not run for this document.
+A new harness run is not available from this working tree without first changing `support_eval`. The script upgrades that database to Alembic head and then exits unless the revision is `0005`. Head is `0010`, so the run would migrate the database and then fail. It would not replace `phase9.json`. The existing JSON remains the Phase 9 evidence, and it was not regenerated for this document.
 
 Load tests, a coverage gate, and a security scanner would be new kinds of evidence. They are not needed to explain the evidence the project already has.

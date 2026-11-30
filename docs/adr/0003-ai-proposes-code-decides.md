@@ -20,7 +20,7 @@ It is not the workflow in this repository.
 `app/workflows/support_graph.py` does not call a language model. The stored
 `tickets.category` selects the branch:
 
-- `damaged_item` escalates and creates no proposal.
+- `damaged_item` records a replacement report, or an ineligible window result, and creates no refund proposal.
 - `order_status` reads the order and stops. It does not propose a refund.
 - `refund_request` calls `create_refund_proposal` in-process.
 

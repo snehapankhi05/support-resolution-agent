@@ -2412,3 +2412,15 @@ The 22 November and 25 November sentences that say there is no specialist inbox 
 
 On 28 November 2026 the local checks were backend **172 passed**, frontend **55 passed**, Ruff passed, and the frontend production build passed. `main` matches `origin/main` at `eb1bc06`. [Actions run 6](https://github.com/snehapankhi05/support-resolution-agent/actions/runs/46145911877) on that commit succeeded: backend Ruff and pytest, and frontend test and build. No pytest or Vitest count was copied from that log. `d41e212` remains the escalations commit from earlier that day. The 21 November **167 passed** result, the 22 November **54 passed** result, and Actions run 3 on `810c677` remain earlier records.
 
+---
+
+## 28 November 2026, later — Specialist replies and review
+
+This entry is later the same day. The read-only inbox section above describes that earlier inbox. It remains the record of that work.
+
+A reviewer can post a customer-visible reply while a ticket is `escalated`, or mark the case reviewed. The reply is an `escalation_messages` row and does not change the ticket status. Marking it reviewed sets the ticket to `resolved`, stores the closing note as a separate message, and sets the headline to “This review did not approve a refund or a replacement.” The staff id comes from the token. The customer ticket includes those messages and does not include the staff id. Neither write creates a proposal or a refund, and neither calls `execute_approved_refund`. The acknowledgement “A support specialist will review your case.” is unchanged. Migration `0006` adds `escalation_messages`. `clear_seed` deletes those rows for seed tickets and seed staff before it deletes the tickets.
+
+**Checks for this correction.** `uv run pytest -q tests/integration/test_escalations.py tests/unit/test_eligibility.py` recorded **22 passed**. `uv run ruff check` passed on `scripts/seed.py`, `tests/integration/test_escalations.py`, `tests/unit/test_eligibility.py`, and `app/services/messages.py`. The full backend suite was not rerun. The frontend suite was not rerun. The **172 passed** and **55 passed** counts above, and Actions run 6 on `eb1bc06`, stay the records they were.
+
+Standing record: `learning_project.md` and `STATUS.md`.
+
