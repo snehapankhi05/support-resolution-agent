@@ -1,5 +1,11 @@
 export { apiFetch, type ApiFetchOptions } from './client'
-export { getEscalation, listEscalations, type Escalation } from './escalations'
+export {
+  getEscalation,
+  listEscalations,
+  replyToEscalation,
+  resolveEscalation,
+  type Escalation,
+} from './escalations'
 export { ApiError, formatApiDetail } from './errors'
 export { getOrder, listOrders, truncateId, type Order } from './orders'
 export {
@@ -22,11 +28,14 @@ export {
 } from './runs'
 export {
   TICKET_CATEGORIES,
+  ESCALATION_WAIT_EXPLANATION,
   categoryLabel,
   createTicket,
   getTicket,
   listTickets,
+  ticketStatusLabel,
   type Ticket,
+  type TicketUpdate,
   type TicketCategory,
   type TicketCreate,
 } from './tickets'

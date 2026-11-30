@@ -1,6 +1,7 @@
 """A real Celery worker on Redis adopts one stored refund and does not post another."""
 
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -14,9 +15,18 @@ import httpx
 import pytest
 import redis
 import uvicorn
-from sqlalchemy import func, select
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine.url import make_url
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
+import app.db.session as session_module
+import app.mcp_servers.queries as queries_module
+import app.worker as worker_module
+import app.workflows.runner as runner_module
+import app.workflows.support_graph as graph_module
 from app.config import get_settings
 from app.db.models import ActionProposal, Order, RefundOperation, WorkflowRun
 from app.db.session import SessionLocal
@@ -31,6 +41,109 @@ from tests.integration.test_worker import _decide
 
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]
+_PRIVATE_DATABASE = re.compile(r"^support_test_celery_[0-9a-f]{12}$")
+_FORBIDDEN_DATABASES = frozenset({"support", "support_ui", "support_eval", "support_test"})
+
+
+def _assert_private_database(url: str) -> str:
+    """These two recovery tests must not discover rows left in support_test."""
+    name = make_url(url).database
+    if name in _FORBIDDEN_DATABASES or name is None or _PRIVATE_DATABASE.fullmatch(name) is None:
+        raise AssertionError(f"recovery worker must use a private database, not {name!r}")
+    return name
+
+
+@pytest.fixture
+def isolated_ledger(engine):
+    """Give one Beat test a migrated database that contains only its own rows."""
+    global SessionLocal
+    assert engine is not None
+    name = f"support_test_celery_{uuid.uuid4().hex[:12]}"
+    _assert_private_database(make_url(get_settings().database_url).set(database=name))
+    previous_url = os.environ.get("DATABASE_URL")
+    previous_local = SessionLocal
+    previous_session = session_module.SessionLocal
+    previous_runner = runner_module.SessionLocal
+    previous_worker = worker_module.SessionLocal
+    previous_graph = graph_module.SessionLocal
+    previous_queries = queries_module.SessionLocal
+    private_engine = None
+    admin = create_engine(
+        make_url(get_settings().database_url).set(database="postgres"),
+        isolation_level="AUTOCOMMIT",
+        poolclass=NullPool,
+    )
+    try:
+        with admin.connect() as connection:
+            current = connection.execute(text("SELECT current_database()")).scalar_one()
+            if current != "postgres":
+                raise RuntimeError(f"maintenance connection is {current!r}")
+            connection.execute(text(f"CREATE DATABASE {name}"))
+        private_url = make_url(get_settings().database_url).set(database=name)
+        os.environ["DATABASE_URL"] = private_url.render_as_string(hide_password=False)
+        get_settings.cache_clear()
+        if make_url(get_settings().database_url).database != name:
+            raise RuntimeError("settings did not switch to the private database")
+        command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
+        private_engine = create_engine(get_settings().database_url, pool_pre_ping=True)
+        with private_engine.connect() as connection:
+            seen = connection.execute(text("SELECT current_database()")).scalar_one()
+            version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        if seen != name or not version:
+            raise RuntimeError(f"private database {seen!r} is at revision {version!r}")
+        fresh = sessionmaker(bind=private_engine, expire_on_commit=False)
+        session_module.SessionLocal = fresh
+        runner_module.SessionLocal = fresh
+        worker_module.SessionLocal = fresh
+        graph_module.SessionLocal = fresh
+        queries_module.SessionLocal = fresh
+        SessionLocal = fresh
+        yield name
+    finally:
+        SessionLocal = previous_local
+        session_module.SessionLocal = previous_session
+        runner_module.SessionLocal = previous_runner
+        worker_module.SessionLocal = previous_worker
+        graph_module.SessionLocal = previous_graph
+        queries_module.SessionLocal = previous_queries
+        if previous_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = previous_url
+        get_settings.cache_clear()
+        if private_engine is not None:
+            private_engine.dispose()
+        try:
+            with admin.connect() as connection:
+                if _PRIVATE_DATABASE.fullmatch(name) is not None:
+                    connection.execute(
+                        text(
+                            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                            "WHERE datname = :name AND pid <> pg_backend_pid()"
+                        ),
+                        {"name": name},
+                    )
+                    connection.execute(text(f"DROP DATABASE IF EXISTS {name}"))
+        finally:
+            admin.dispose()
+
+
+def _closed_port() -> str:
+    """Accept and close. A down warehouse must not spend the recovery wait on TCP timeouts."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(64)
+
+    def _close() -> None:
+        while True:
+            try:
+                connection, _addr = sock.accept()
+            except OSError:
+                return
+            connection.close()
+
+    threading.Thread(target=_close, daemon=True).start()
+    return f"http://127.0.0.1:{sock.getsockname()[1]}"
 
 
 def _free_port() -> int:
@@ -148,9 +261,9 @@ def test_a_celery_worker_adopts_a_provider_record_without_reposting(engine):
             pass
 
 
-def test_beat_discovers_an_open_refund_without_a_manual_publish(engine):
-    database = make_url(get_settings().database_url).database
-    assert database == TEST_DATABASE
+def test_beat_discovers_an_open_refund_without_a_manual_publish(engine, isolated_ledger):
+    del engine, isolated_ledger
+    _assert_private_database(get_settings().database_url)
     client = redis.Redis.from_url(
         get_settings().redis_url, socket_connect_timeout=2, socket_timeout=2
     )
@@ -190,6 +303,7 @@ def test_beat_discovers_an_open_refund_without_a_manual_publish(engine):
     env = os.environ.copy()
     env["DATABASE_URL"] = get_settings().database_url
     env["PAYMENT_PROVIDER_URL"] = f"http://127.0.0.1:{port}"
+    env["WAREHOUSE_PROVIDER_URL"] = _closed_port()
     env["RECONCILE_QUEUE"] = queue
     env["RECONCILE_DISCOVER_SECONDS"] = "2"
     schedule_dir = Path(tempfile.mkdtemp(prefix="beat-"))
@@ -299,9 +413,9 @@ def test_celery_workflows_run_finishes_an_order_status_thread(engine):
         bind.dispose()
 
 
-def test_a_killed_worker_is_adopted_by_scheduled_discovery(engine):
-    database = make_url(get_settings().database_url).database
-    assert database == TEST_DATABASE
+def test_a_killed_worker_is_adopted_by_scheduled_discovery(engine, isolated_ledger):
+    del engine, isolated_ledger
+    _assert_private_database(get_settings().database_url)
     _require_redis()
     bind, sessions = _factory()
     with sessions.begin() as session:
@@ -331,8 +445,9 @@ def test_a_killed_worker_is_adopted_by_scheduled_discovery(engine):
     env = os.environ.copy()
     env["DATABASE_URL"] = get_settings().database_url
     env["PAYMENT_PROVIDER_URL"] = f"http://127.0.0.1:{port}"
+    env["WAREHOUSE_PROVIDER_URL"] = _closed_port()
     env["RECONCILE_QUEUE"] = pay_queue
-    assert make_url(env["DATABASE_URL"]).database == TEST_DATABASE
+    _assert_private_database(env["DATABASE_URL"])
     schedule_dir = Path(tempfile.mkdtemp(prefix="kill-"))
     payer_log = schedule_dir / "payer.log"
     payer = _worker(pay_queue, env, payer_log)

@@ -1,4 +1,4 @@
-"""Celery entrypoint. Tasks carry ids. They do not approve refunds or create payments."""
+"""Celery entrypoint. Tasks carry ids. They do not approve refunds or choose amounts."""
 
 import os
 import uuid
@@ -9,13 +9,16 @@ from kombu.exceptions import OperationalError
 
 from app.config import get_settings
 from app.db.session import SessionLocal
+from app.services.fulfillment import advance_fulfillment, open_fulfillment_request_ids
 from app.services.payments import HttpPaymentProvider
 from app.services.reconciliation import (
     ReconcileResult,
     open_reconciliation_ids,
     reconcile_operation,
 )
-from app.services.recovery import retry_failed_ticket_updates
+from app.services.recovery import reserved_refund_proposal_ids, retry_failed_ticket_updates
+from app.services.refunds import execute_approved_refund
+from app.services.warehouse import HttpWarehouse
 from app.workflows.runner import execute_workflow
 
 celery_app = Celery(
@@ -41,10 +44,18 @@ def discover_interval_seconds() -> float:
 
 
 def reconciliation_queue() -> str:
-    """Queue for discovery and lookup. Tests can isolate it without changing the ledger."""
+    """Queue for payment discovery, lookup, and reserved resume."""
     queue = os.environ.get("RECONCILE_QUEUE", "celery")
     if queue == "":
         return "celery"
+    return queue
+
+
+def fulfillment_queue() -> str:
+    """Queue for warehouse discovery and sends. It stays off the payment queue."""
+    queue = os.environ.get("FULFILLMENT_QUEUE", "")
+    if queue == "":
+        return "fulfillment"
     return queue
 
 
@@ -53,7 +64,12 @@ celery_app.conf.beat_schedule = {
         "task": "payments.discover",
         "schedule": discover_interval_seconds(),
         "options": {"queue": reconciliation_queue()},
-    }
+    },
+    "discover-open-fulfillments": {
+        "task": "fulfillment.discover",
+        "schedule": discover_interval_seconds(),
+        "options": {"queue": fulfillment_queue()},
+    },
 }
 
 
@@ -100,11 +116,80 @@ def _publish_reconciliation(operation_id: uuid.UUID) -> int:
     return 1
 
 
+@celery_app.task(name="payments.resume_reserved")
+def resume_reserved_refund(proposal_id: str) -> str:
+    """Finish one reserved refund. The argument is the proposal id, not an amount.
+
+    ``execute_approved_refund`` reuses the stored operation and its idempotency key.
+    It sends a payment only when the provider confirms there is no record and the
+    stored approval still matches. An ``unknown`` refund is not sent again.
+    """
+    provider = HttpPaymentProvider(get_settings().payment_provider_url)
+    try:
+        result = execute_approved_refund(SessionLocal, uuid.UUID(proposal_id), provider)
+    finally:
+        provider.close()
+    return result.outcome
+
+
+def enqueue_reserved_resume(proposal_id: uuid.UUID) -> None:
+    """Publish one proposal id. The worker reads the reserved row before any provider call."""
+    resume_reserved_refund.apply_async(args=[str(proposal_id)], queue=reconciliation_queue())
+
+
+def enqueue_reserved_resumes() -> int:
+    """Queue every reserved refund. One failed publish is skipped. This function does not POST."""
+    published = 0
+    for proposal_id in reserved_refund_proposal_ids(SessionLocal):
+        try:
+            enqueue_reserved_resume(proposal_id)
+        except BROKER_ERRORS:
+            continue
+        published += 1
+    return published
+
+
 @celery_app.task(name="payments.discover")
 def discover_payments() -> int:
     """Retry missed ticket writes and publish open refunds. This task does not POST."""
     retry_failed_ticket_updates(SessionLocal)
-    return enqueue_open_reconciliations()
+    return enqueue_open_reconciliations() + enqueue_reserved_resumes()
+
+
+@celery_app.task(name="fulfillment.advance")
+def advance_replacement(request_id: str) -> str:
+    """Look up one replacement request, then post only if the warehouse has no record.
+
+    The task argument is the request id. It is not an amount, and this task does not refund.
+    """
+    provider = HttpWarehouse(get_settings().warehouse_provider_url)
+    try:
+        return advance_fulfillment(SessionLocal, uuid.UUID(request_id), provider)
+    finally:
+        provider.close()
+
+
+def enqueue_fulfillment(request_id: uuid.UUID) -> None:
+    """Publish one request id after the approval row has committed."""
+    advance_replacement.apply_async(args=[str(request_id)], queue=fulfillment_queue())
+
+
+def enqueue_open_fulfillments() -> int:
+    """Queue unfinished warehouse attempts. This function does not POST."""
+    published = 0
+    for request_id in open_fulfillment_request_ids(SessionLocal):
+        try:
+            enqueue_fulfillment(request_id)
+        except BROKER_ERRORS:
+            continue
+        published += 1
+    return published
+
+
+@celery_app.task(name="fulfillment.discover")
+def discover_fulfillments() -> int:
+    """Publish unfinished replacement requests. This task does not call the warehouse."""
+    return enqueue_open_fulfillments()
 
 
 def complete_reconcile_attempt(retry: Callable[..., object], result: ReconcileResult) -> str:

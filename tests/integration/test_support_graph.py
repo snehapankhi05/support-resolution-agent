@@ -15,12 +15,14 @@ from app.db.models import (
     Order,
     OrderItem,
     RefundOperation,
+    ReplacementReport,
     Return,
     StaffUser,
     Ticket,
     WorkflowRun,
 )
 from app.services.approvals import approve_or_reject_proposal
+from app.services.messages import damage_report_recorded_message
 from app.workflows.support_graph import build_support_graph, workflow_config
 from tests.integration.test_refund_execution import (
     PAID,
@@ -162,7 +164,7 @@ def test_order_status_does_not_propose(engine):
         bind.dispose()
 
 
-def test_damaged_item_escalates_without_a_proposal(engine):
+def test_damaged_item_records_a_report_without_a_refund(engine):
     bind, sessions = _factory()
     with sessions.begin() as session:
         ticket_id, run_id, thread_id = _case(session, category="damaged_item")
@@ -171,16 +173,22 @@ def test_damaged_item_escalates_without_a_proposal(engine):
     try:
         result = graph.invoke({"ticket_id": str(ticket_id)}, workflow_config(thread_id))
         proposals, operations, run_status, ticket_status = _counts(sessions, run_id)
-        assert result["message"] == "A support specialist will review your case."
-        assert result["terminal"] == "escalated"
+        assert result["message"] == damage_report_recorded_message()
+        assert result["terminal"] == "completed"
         assert proposals == 0
         assert operations == 0
         assert provider.calls == []
-        assert run_status == "escalated"
-        assert ticket_status == "escalated"
+        assert run_status == "completed"
+        assert ticket_status == "awaiting_customer"
         with sessions() as session:
-            stored = session.get(Ticket, ticket_id).resolution_message
-        assert stored == "A support specialist will review your case."
+            ticket = session.get(Ticket, ticket_id)
+            report = session.scalar(
+                select(ReplacementReport).where(ReplacementReport.ticket_id == ticket_id)
+            )
+        assert ticket.resolution_message == damage_report_recorded_message()
+        assert report is not None
+        assert report.status == "awaiting_photos"
+        assert report.reported_at == ticket.created_at
     finally:
         bind.dispose()
 

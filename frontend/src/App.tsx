@@ -5,6 +5,8 @@ import { ReviewerShell } from './components/ReviewerShell'
 import { CasePage } from './pages/CasePage'
 import { EscalationDetailPage } from './pages/EscalationDetailPage'
 import { EscalationsPage } from './pages/EscalationsPage'
+import { ReplacementReviewDetailPage } from './pages/ReplacementReviewDetailPage'
+import { ReplacementReviewsPage } from './pages/ReplacementReviewsPage'
 import { CasesPage } from './pages/CasesPage'
 import { CustomerHomeStub } from './pages/CustomerHomeStub'
 import { LoginPage } from './pages/LoginPage'
@@ -47,6 +49,11 @@ export default function App() {
             <Route path="/review/proposals/:proposalId" element={<ProposalDetailPage />} />
             <Route path="/review/escalations" element={<EscalationsPage />} />
             <Route path="/review/escalations/:ticketId" element={<EscalationDetailPage />} />
+            <Route path="/review/replacements" element={<ReplacementReviewsPage />} />
+            <Route
+              path="/review/replacements/:reportId"
+              element={<ReplacementReviewDetailPage />}
+            />
           </Route>
         </Route>
 

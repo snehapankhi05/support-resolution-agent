@@ -41,13 +41,32 @@ def retry_failed_ticket_updates(sessions: sessionmaker[Session]) -> int:
     return updated
 
 
+def reserved_refund_proposal_ids(sessions: sessionmaker[Session]) -> list[uuid.UUID]:
+    """Return proposal ids whose refund is still reserved.
+
+    ``unknown`` rows are omitted. A reserved row has not had a provider send stored,
+    so a later pass may look it up and send once. This function does not call the provider.
+    """
+    with sessions() as session:
+        return list(
+            session.scalars(
+                select(RefundOperation.proposal_id).where(RefundOperation.status == "reserved")
+            )
+        )
+
+
 def schedule_recovery(sessions: sessionmaker[Session]) -> int:
     """Retry ticket writes, then publish every open refund. Broker errors stay off the ledger."""
     updated = retry_failed_ticket_updates(sessions)
     try:
-        from app.worker import BROKER_ERRORS, enqueue_open_reconciliations
+        from app.worker import (
+            BROKER_ERRORS,
+            enqueue_open_reconciliations,
+            enqueue_reserved_resumes,
+        )
 
         enqueue_open_reconciliations()
+        enqueue_reserved_resumes()
     except BROKER_ERRORS:
         return updated
     return updated

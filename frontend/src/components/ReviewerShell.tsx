@@ -64,6 +64,14 @@ export function ReviewerShell() {
               </>
             )}
           </NavLink>
+          <NavLink to="/review/replacements" className={railClass}>
+            {({ isActive }) => (
+              <>
+                {isActive ? <span className="rail-tick" aria-hidden="true" /> : null}
+                Replacements
+              </>
+            )}
+          </NavLink>
         </nav>
 
         <div className="border-t border-line-dark px-5 py-4">
@@ -127,6 +135,14 @@ export function ReviewerShell() {
               <>
                 {isActive ? <span className="rail-tick" aria-hidden="true" /> : null}
                 Escalations
+              </>
+            )}
+          </NavLink>
+          <NavLink to="/review/replacements" className={mobileClass}>
+            {({ isActive }) => (
+              <>
+                {isActive ? <span className="rail-tick" aria-hidden="true" /> : null}
+                Replacements
               </>
             )}
           </NavLink>

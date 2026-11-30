@@ -37,6 +37,7 @@ from app.services.messages import (
 )
 from app.services.payments import PaymentProvider
 from app.services.refunds import REFUND_ACTION, execute_approved_refund
+from app.services.replacements import apply_damage_report
 
 ACTIVE_RUN = frozenset({"running", "awaiting_approval"})
 FINISHED_RUN = frozenset({"completed", "escalated", "failed"})
@@ -170,6 +171,11 @@ def build_support_graph(
             _save_resolution_message(state["ticket_id"], sentence)
         return {"message": _message(state), "terminal": _terminal_after_explain(state)}
 
+    def assess_damage(state: WorkflowState) -> WorkflowState:
+        """Record a damage report. The node does not propose or pay a refund."""
+        message = apply_damage_report(uuid.UUID(state["ticket_id"]), uuid.UUID(state["run_id"]))
+        return {"message": message, "terminal": "completed"}
+
     def escalate(state: WorkflowState) -> WorkflowState:
         sentence = customer_message("escalated")
         _set_ticket_status(state["ticket_id"], "escalated")
@@ -188,8 +194,11 @@ def build_support_graph(
     graph.add_node("execute", execute)
     graph.add_node("explain", explain)
     graph.add_node("escalate", escalate)
+    graph.add_node("assess_damage", assess_damage)
     graph.add_edge(START, "load")
-    graph.add_conditional_edges("load", _after_load, ["investigate", "escalate", "explain"])
+    graph.add_conditional_edges(
+        "load", _after_load, ["investigate", "escalate", "explain", "assess_damage"]
+    )
     graph.add_conditional_edges("investigate", _after_investigate, ["propose", "explain"])
     graph.add_conditional_edges(
         "propose", _after_propose, ["pause", "read_approval", "escalate", "explain"]
@@ -199,6 +208,7 @@ def build_support_graph(
     graph.add_edge("execute", "explain")
     graph.add_edge("explain", END)
     graph.add_edge("escalate", END)
+    graph.add_edge("assess_damage", END)
     return graph.compile(checkpointer=saver)
 
 
@@ -206,7 +216,7 @@ def _after_load(state: WorkflowState) -> str:
     if state.get("terminal") in FINISHED_RUN or state.get("terminal") == "failed":
         return "explain"
     if state.get("category") == "damaged_item":
-        return "escalate"
+        return "assess_damage"
     return "investigate"
 
 
@@ -303,6 +313,8 @@ def _stored_message(session, ticket: Ticket) -> str:
     sentence = _refund_sentence(str(ticket.id))
     if sentence is not None:
         return sentence
+    if ticket.resolution_message:
+        return ticket.resolution_message
     if ticket.status == "escalated":
         return customer_message("escalated")
     verified = verified_customer_message(ticket.status, None, None)

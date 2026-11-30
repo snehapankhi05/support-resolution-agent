@@ -12,7 +12,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      '^/(auth|orders|tickets|runs|proposals|me|health|escalations)': {
+      '^/(auth|orders|tickets|runs|proposals|me|health|escalations|replacement-reviews)': {
         target: apiTarget,
         changeOrigin: true,
       },

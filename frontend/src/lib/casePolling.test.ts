@@ -8,8 +8,8 @@ import {
 } from './casePolling'
 
 describe('pollingMode', () => {
-  it('covers all 12 POLL_MODE_FIXTURES', () => {
-    expect(POLL_MODE_FIXTURES).toHaveLength(12)
+  it('covers all 14 POLL_MODE_FIXTURES', () => {
+    expect(POLL_MODE_FIXTURES).toHaveLength(16)
     expect(pollModeFixtureFailures()).toEqual([])
   })
 

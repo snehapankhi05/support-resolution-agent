@@ -114,4 +114,61 @@ describe('CasePage message and polling wiring', () => {
       expect(getTicket).toHaveBeenCalledTimes(2)
     })
   })
+
+  it('shows an escalated case as awaiting review and keeps checking', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    getTicket.mockResolvedValue(
+      ticket({
+        message: 'A support specialist will review your case.',
+        status: 'escalated',
+        category: 'damaged_item',
+        updates: [
+          {
+            id: 'message-1',
+            kind: 'specialist_reply',
+            body: 'We are looking at the headphones.',
+            created_at: '2026-11-28T12:00:00Z',
+          },
+        ],
+      }),
+    )
+
+    renderCase()
+
+    expect(await screen.findByText('Awaiting specialist review')).toBeInTheDocument()
+    expect(screen.getByText(/not an approval of a refund or a replacement/)).toBeInTheDocument()
+    expect(screen.getByText('We are looking at the headphones.')).toBeInTheDocument()
+    expect(screen.getByText('Checking again every 10 seconds…')).toBeInTheDocument()
+    expect(getTicket).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS.slow)
+    })
+
+    expect(getTicket).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the photograph upload only while the server says it is open', async () => {
+    getTicket.mockResolvedValue(
+      ticket({
+        message:
+          'Your damage report was recorded. A photograph is required within 24 hours of this report. This is not an approval of a replacement.',
+        status: 'awaiting_customer',
+        category: 'damaged_item',
+        photograph_upload_open: true,
+        photograph_deadline: '2026-11-09T15:00:00Z',
+        photographs: [],
+      }),
+    )
+
+    renderCase()
+
+    expect(await screen.findByRole('button', { name: 'Choose photograph' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Upload photograph' })).toBeInTheDocument()
+    expect(screen.queryByText(/choose file/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/no file chosen/i)).not.toBeInTheDocument()
+    expect(screen.getByText('Photograph deadline (UTC): 2026-11-09T15:00:00Z')).toBeInTheDocument()
+    expect(screen.getByText('Photograph required')).toBeInTheDocument()
+    expect(screen.getByText('Checking again every 10 seconds…')).toBeInTheDocument()
+  })
 })

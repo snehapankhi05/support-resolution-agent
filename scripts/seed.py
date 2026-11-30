@@ -1,9 +1,10 @@
 """Replace synthetic seed customers and their business rows.
 
 Running this deletes and recreates every `seed|` customer, the seed reviewer,
-and their orders, tickets, returns, proposals, approvals, and refunds. It also
-tries to delete audit events for those runs. `audit_events` is append-only, so
-that delete fails once a seed run has an audit row.
+and their orders, tickets, specialist messages, damage reports, photographs,
+replacement decisions, replacement requests, warehouse attempts, returns, proposals, approvals,
+and refunds. It also tries to delete audit events for those runs. `audit_events`
+is append-only, so that delete fails once a seed run has an audit row.
 
 This is not how demo logins are added. Use `python -m scripts.provision_logins`.
 
@@ -22,10 +23,16 @@ from app.db.models import (
     Approval,
     AuditEvent,
     Customer,
+    EscalationMessage,
     LoginAccount,
     Order,
     OrderItem,
     RefundOperation,
+    ReplacementDecision,
+    ReplacementFulfillment,
+    ReplacementPhotograph,
+    ReplacementReport,
+    ReplacementRequest,
     Return,
     StaffUser,
     Ticket,
@@ -120,6 +127,33 @@ def clear_seed(session: Session) -> None:
     session.execute(delete(Approval).where(Approval.proposal_id.in_(proposals)))
     session.execute(delete(ActionProposal).where(ActionProposal.id.in_(proposals)))
     session.execute(delete(WorkflowRun).where(WorkflowRun.id.in_(runs)))
+    reports = select(ReplacementReport.id).where(
+        ReplacementReport.ticket_id.in_(tickets) | ReplacementReport.order_id.in_(orders)
+    )
+    requests = select(ReplacementRequest.id).where(ReplacementRequest.report_id.in_(reports))
+    session.execute(
+        delete(ReplacementFulfillment).where(ReplacementFulfillment.request_id.in_(requests))
+    )
+    session.execute(
+        delete(ReplacementRequest).where(ReplacementRequest.report_id.in_(reports))
+    )
+    session.execute(
+        delete(ReplacementDecision).where(ReplacementDecision.report_id.in_(reports))
+    )
+    session.execute(
+        delete(ReplacementPhotograph).where(ReplacementPhotograph.report_id.in_(reports))
+    )
+    session.execute(
+        delete(ReplacementReport).where(
+            ReplacementReport.ticket_id.in_(tickets) | ReplacementReport.order_id.in_(orders)
+        )
+    )
+    session.execute(
+        delete(EscalationMessage).where(
+            EscalationMessage.ticket_id.in_(tickets)
+            | EscalationMessage.author_staff_id.in_(staff)
+        )
+    )
     session.execute(delete(Ticket).where(Ticket.id.in_(tickets)))
     session.execute(delete(Return).where(Return.order_id.in_(orders)))
     session.execute(delete(OrderItem).where(OrderItem.order_id.in_(orders)))

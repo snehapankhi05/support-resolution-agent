@@ -109,7 +109,8 @@ def test_get_returns_stored_sentences_and_hides_another_customers_ticket(engine)
         late_message = _message(late_ticket, late_token)
         assert late_message is not None and "30 days" in late_message
         assert _message(damaged_ticket, _customer_token(customers[damaged_ticket])) == (
-            "A support specialist will review your case."
+            "Your damage report was recorded. A photograph is required within 24 hours of "
+            "this report. This is not an approval of a replacement."
         )
         assert _message(rejected_ticket, _customer_token(customers[rejected_ticket])) == (
             "A reviewer declined this refund request."

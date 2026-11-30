@@ -9,7 +9,7 @@ from app.db.models import ActionProposal, AuditEvent, Order, RefundOperation, Ti
 from app.db.session import SessionLocal
 from app.services.recovery import retry_failed_ticket_updates
 from app.services.refunds import _ProviderCall, _save_result
-from app.worker import discover_payments, enqueue_open_reconciliations
+from app.worker import discover_payments, enqueue_open_reconciliations, enqueue_reserved_resumes
 from tests.integration.test_reconciliation import _operation
 from tests.integration.test_refund_execution import PAID, _factory
 
@@ -161,6 +161,24 @@ def test_a_reopened_ticket_stays_open(engine):
         assert ticket.status == "open"
         assert operation.status == "succeeded"
         assert committed == PAID
+    finally:
+        bind.dispose()
+
+
+def test_discovery_queues_reserved_proposals_and_skips_unknown(engine, monkeypatch):
+    bind, sessions = _factory()
+    with sessions.begin() as session:
+        reserved_id, _order_id = _operation(session, "reserved")
+        unknown_id, _unknown_order = _operation(session, "unknown")
+    with SessionLocal() as session:
+        reserved_proposal = session.get(RefundOperation, reserved_id).proposal_id
+        unknown_proposal = session.get(RefundOperation, unknown_id).proposal_id
+    published: list[uuid.UUID] = []
+    monkeypatch.setattr("app.worker.enqueue_reserved_resume", published.append)
+    try:
+        enqueue_reserved_resumes()
+        assert reserved_proposal in published
+        assert unknown_proposal not in published
     finally:
         bind.dispose()
 

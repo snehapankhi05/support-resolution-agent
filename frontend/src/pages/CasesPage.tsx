@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 
 import { ApiError } from '../api'
 import { truncateId } from '../api/orders'
-import { categoryLabel, listTickets, type Ticket } from '../api/tickets'
+import { categoryLabel, listTickets, ticketStatusLabel, type Ticket } from '../api/tickets'
 import { InlineAlert } from '../components/InlineAlert'
 import { StatusBadge } from '../components/StatusBadge'
 import { productNamesText } from '../lib/productLabel'
@@ -109,7 +109,13 @@ export function CasesPage() {
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge label={`Ticket: ${ticket.status}`} />
+                      <StatusBadge
+                        label={ticketStatusLabel(
+                          ticket.status,
+                          ticket.photographs?.length ?? 0,
+                          ticket.replacement_review_open === true,
+                        )}
+                      />
                       {ticket.refund_status ? (
                         <StatusBadge label={`Refund: ${ticket.refund_status}`} />
                       ) : null}
