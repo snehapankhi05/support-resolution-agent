@@ -15,7 +15,9 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Identity,
+    Index,
     Integer,
+    LargeBinary,
     Text,
     UniqueConstraint,
     text,
@@ -171,6 +173,162 @@ class Ticket(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
 
 
+class ReplacementReport(Base):
+    """One damage report for an order. This row is not a refund and has no amount."""
+
+    __tablename__ = "replacement_reports"
+    __table_args__ = (
+        UniqueConstraint("ticket_id", name="uq_replacement_report_ticket"),
+        UniqueConstraint("order_id", name="uq_replacement_report_order"),
+        CheckConstraint(
+            "status IN ('awaiting_photos', 'ineligible', 'expired', "
+            "'ready_for_review', 'more_evidence', 'approved', 'rejected')",
+            name="ck_replacement_report_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    ticket_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tickets.id"))
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id"))
+    reported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+
+
+class ReplacementPhotograph(Base):
+    """One accepted damage photograph. These bytes are not a refund or an approval."""
+
+    __tablename__ = "replacement_photographs"
+    __table_args__ = (
+        UniqueConstraint("report_id", "sha256", name="uq_replacement_photograph_hash"),
+        CheckConstraint(
+            "content_type IN ('image/jpeg', 'image/png', 'image/webp')",
+            name="ck_replacement_photograph_type",
+        ),
+        CheckConstraint(
+            "byte_size > 0 AND byte_size <= 5242880",
+            name="ck_replacement_photograph_limit",
+        ),
+        CheckConstraint(
+            "octet_length(content) = byte_size",
+            name="ck_replacement_photograph_size",
+        ),
+        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="ck_replacement_photograph_sha256"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    report_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("replacement_reports.id")
+    )
+    sha256: Mapped[str] = mapped_column(Text)
+    content_type: Mapped[str] = mapped_column(Text)
+    byte_size: Mapped[int] = mapped_column(Integer)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReplacementRequest(Base):
+    """A requested replacement. This row is not a shipment and not a refund."""
+
+    __tablename__ = "replacement_requests"
+    __table_args__ = (
+        UniqueConstraint("report_id", name="uq_replacement_request_report"),
+        CheckConstraint("status IN ('requested')", name="ck_replacement_request_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    report_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("replacement_reports.id")
+    )
+    requested_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("staff_users.id")
+    )
+    status: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReplacementFulfillment(Base):
+    """One warehouse attempt for a replacement request. This row is not a refund."""
+
+    __tablename__ = "replacement_fulfillments"
+    __table_args__ = (
+        UniqueConstraint("request_id", name="uq_replacement_fulfillment_request"),
+        UniqueConstraint("idempotency_key", name="uq_replacement_fulfillment_key"),
+        CheckConstraint(
+            "status IN ('pending', 'accepted', 'dispatched', 'failed', 'unknown')",
+            name="ck_replacement_fulfillment_status",
+        ),
+        CheckConstraint(
+            "idempotency_key ~ "
+            "'^replacement-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'",
+            name="ck_replacement_fulfillment_key",
+        ),
+        CheckConstraint(
+            "provider_reference IS NULL OR char_length(provider_reference) > 0",
+            name="ck_replacement_fulfillment_reference",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("replacement_requests.id")
+    )
+    idempotency_key: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    provider_reference: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReplacementDecision(Base):
+    """One specialist decision or evidence request. The note is not a refund."""
+
+    __tablename__ = "replacement_decisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "report_id", "idempotency_key", name="uq_replacement_decision_idempotency"
+        ),
+        CheckConstraint(
+            "decision IN ('more_evidence', 'approved', 'rejected')",
+            name="ck_replacement_decision_kind",
+        ),
+        CheckConstraint(
+            "char_length(btrim(note)) BETWEEN 1 AND 2000",
+            name="ck_replacement_decision_note",
+        ),
+        Index(
+            "uq_one_terminal_replacement_decision",
+            "report_id",
+            unique=True,
+            postgresql_where=text("decision IN ('approved', 'rejected')"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    report_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("replacement_reports.id")
+    )
+    author_staff_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("staff_users.id")
+    )
+    decision: Mapped[str] = mapped_column(Text)
+    note: Mapped[str] = mapped_column(Text)
+    idempotency_key: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class WorkflowRun(Base):
     __tablename__ = "workflow_runs"
     __table_args__ = (
@@ -302,6 +460,39 @@ class RefundOperation(Base):
     status: Mapped[str] = mapped_column(Text, server_default="reserved")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+class EscalationMessage(Base):
+    """A customer-visible specialist reply. This row is not a refund approval."""
+
+    __tablename__ = "escalation_messages"
+    __table_args__ = (
+        UniqueConstraint(
+            "ticket_id", "idempotency_key", name="uq_escalation_message_idempotency"
+        ),
+        CheckConstraint(
+            "kind IN ('specialist_reply', 'resolution_note')",
+            name="ck_escalation_message_kind",
+        ),
+        CheckConstraint(
+            "char_length(btrim(body)) BETWEEN 1 AND 2000",
+            name="ck_escalation_message_body",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    ticket_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tickets.id"))
+    author_staff_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("staff_users.id")
+    )
+    kind: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    idempotency_key: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
 
 
 class AuditEvent(Base):

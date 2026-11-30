@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.services.eligibility import RefundFacts, evaluate_refund_eligibility, refundable_amount
-from app.services.messages import customer_message, format_inr
+from app.services.messages import customer_message, format_inr, specialist_reviewed_message
 
 NOW = datetime(2026, 11, 19, tzinfo=UTC)
 CUSTOMER = "customer-1"
@@ -106,6 +106,9 @@ def test_customer_messages_match_verified_states():
     )
     assert customer_message("failed") == "The refund could not be completed."
     assert customer_message("escalated") == "A support specialist will review your case."
+    assert specialist_reviewed_message() == (
+        "This review did not approve a refund or a replacement."
+    )
     assert customer_message("rejected") == "A reviewer declined this refund request."
     assert customer_message("ineligible", policy_explanation="Returns must be within 30 days.") == (
         "Returns must be within 30 days."
